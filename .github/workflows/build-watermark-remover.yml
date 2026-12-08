@@ -1,0 +1,83 @@
+name: Build and Publish Watermark Remover EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to update"
+        required: true
+        default: "v1.9.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout releases repo (models)
+        uses: actions/checkout@v4
+        with:
+          path: releases-repo
+
+      - name: Checkout wannengbox main source
+        uses: actions/checkout@v4
+        with:
+          repository: 1822218434/wannengbox
+          ref: main
+          path: src-repo
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build & runtime dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller onnxruntime opencv-python numpy pillow
+
+      - name: Prepare ONNX models
+        shell: pwsh
+        run: |
+          $modelsDir = "src-repo\desktop_tool\models"
+          New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
+          Copy-Item "releases-repo\models\wm_det_yolo11.onnx" "$modelsDir\wm_det_yolo11.onnx"
+          curl.exe -fL --retry 3 "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx" -o "$modelsDir\lama_fp32.onnx"
+          $h1 = (Get-FileHash "$modelsDir\lama_fp32.onnx" -Algorithm SHA256).Hash
+          $h2 = (Get-FileHash "$modelsDir\wm_det_yolo11.onnx" -Algorithm SHA256).Hash
+          Write-Host "lama_fp32.onnx SHA256=$h1"
+          Write-Host "wm_det_yolo11.onnx SHA256=$h2"
+          if ($h1 -ne "1FAEF5301D78DB7DDA502FE59966957EC4B79DD64E16F03ED96913C7A4EB68D6") { throw "lama_fp32.onnx hash mismatch" }
+          if ($h2 -ne "F3638870EEDB2AC4EA202D25DA35AC2AE520BA33D572479D1D9CFC671AAA253E") { throw "wm_det_yolo11.onnx hash mismatch" }
+
+      - name: Quick engine import & unit sanity check
+        shell: pwsh
+        run: |
+          cd src-repo\desktop_tool
+          python -c "from watermark_engine import WatermarkDetector, LamaInpainter, apply_subpixel_deblend_plans, build_post_deblend_lama_mask; d=WatermarkDetector(); i=LamaInpainter(); print('MODELS_LOADED_OK')"
+
+      - name: Build WannengBox-WatermarkRemover.exe with PyInstaller
+        shell: pwsh
+        run: |
+          cd src-repo\desktop_tool
+          pyinstaller --noconfirm WannengBox-WatermarkRemover.spec
+          Get-Item dist\WannengBox-WatermarkRemover.exe | Select-Object FullName, Length
+
+      - name: Upload EXE to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ inputs.tag }}"
+          $rel = gh api "/repos/${{ github.repository }}/releases/tags/$tag" | ConvertFrom-Json
+          $assets = gh api "/repos/${{ github.repository }}/releases/$($rel.id)/assets" | ConvertFrom-Json
+          foreach ($a in $assets) {
+            if ($a.name -eq "WannengBox-WatermarkRemover.exe") {
+              Write-Host "Removing previous asset id=$($a.id) state=$($a.state)"
+              gh api -X DELETE "/repos/${{ github.repository }}/releases/assets/$($a.id)"
+            }
+          }
+          gh release upload $tag "src-repo\desktop_tool\dist\WannengBox-WatermarkRemover.exe" --clobber -R "${{ github.repository }}"
+          gh release view $tag -R "${{ github.repository }}" --json assets
