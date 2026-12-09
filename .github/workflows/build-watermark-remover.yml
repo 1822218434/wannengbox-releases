@@ -7,6 +7,11 @@ on:
         description: "Release tag to update"
         required: true
         default: "v1.9.0"
+      reuse_existing_exe:
+        description: "Reuse already-uploaded EXE on the release tag to package ZIP quickly"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,17 +24,20 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Python 3.12
+        if: ${{ !inputs.reuse_existing_exe }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install build & runtime dependencies
+        if: ${{ !inputs.reuse_existing_exe }}
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           pip install pyinstaller onnxruntime opencv-python numpy pillow
 
       - name: Prepare ONNX models
+        if: ${{ !inputs.reuse_existing_exe }}
         shell: pwsh
         run: |
           $modelsDir = "desktop_tool\models"
@@ -44,19 +52,75 @@ jobs:
           if ($h2 -ne "F3638870EEDB2AC4EA202D25DA35AC2AE520BA33D572479D1D9CFC671AAA253E") { throw "wm_det_yolo11.onnx hash mismatch" }
 
       - name: Quick engine import & model sanity check
+        if: ${{ !inputs.reuse_existing_exe }}
         shell: pwsh
         run: |
           cd desktop_tool
           python -c "from watermark_engine import WatermarkDetector, LamaInpainter, apply_subpixel_deblend_plans, build_post_deblend_lama_mask; d=WatermarkDetector(); i=LamaInpainter(); print('MODELS_LOADED_OK')"
 
       - name: Build WannengBox-WatermarkRemover.exe with PyInstaller
+        if: ${{ !inputs.reuse_existing_exe }}
         shell: pwsh
         run: |
           cd desktop_tool
           pyinstaller --noconfirm WannengBox-WatermarkRemover.spec
           Get-Item dist\WannengBox-WatermarkRemover.exe | Select-Object FullName, Length
 
-      - name: Upload EXE to GitHub Release
+      - name: Download existing EXE when reusing release binary
+        if: ${{ inputs.reuse_existing_exe }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "desktop_tool\dist" | Out-Null
+          gh release download "${{ inputs.tag }}" -p "WannengBox-WatermarkRemover.exe" -D "desktop_tool\dist" -R "${{ github.repository }}" --clobber
+          Get-Item "desktop_tool\dist\WannengBox-WatermarkRemover.exe" | Select-Object FullName, Length
+
+      - name: Package ZIP bundle with usage guide & SHA256
+        shell: pwsh
+        run: |
+          $exePath = "desktop_tool\dist\WannengBox-WatermarkRemover.exe"
+          $sha = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exePath).Length
+          $stage = "release_stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exePath "$stage\WannengBox-WatermarkRemover.exe"
+
+          $readme = @"
+万能Box · AI 图片去水印（Windows 64位 离线绿色版）
+================================================
+
+一、快速使用
+1. 将本压缩包解压后，双击运行 WannengBox-WatermarkRemover.exe（免安装，可单独移动至桌面使用）。
+2. 打开图片或按 Ctrl+V 粘贴截图，默认「智能去水印(重复+角标)」模式点击右下角「一键自动去水印」。
+3. 所有识别与图像修复均在本地 CPU 离线完成，图片不会上传至任何服务器。
+
+二、首次运行安全提示说明（重要）
+本工具为免费独立构建的开源/绿色单文件程序，未购买商业付费代码签名证书。
+- 若 Windows 弹出「Windows 已保护你的电脑」（SmartScreen 蓝窗）：
+  请点击「更多信息」-> 点击「仍要运行」即可正常打开。
+- 您可以通过下方 SHA256 哈希值核验程序未被篡改：
+  PowerShell 校验命令：Get-FileHash .\WannengBox-WatermarkRemover.exe -Algorithm SHA256
+
+三、文件校验信息
+文件名：WannengBox-WatermarkRemover.exe
+大小：$size 字节
+SHA256：$sha
+官方发布页：https://github.com/1822218434/wannengbox-releases/releases/tag/${{ inputs.tag }}
+"@
+          [System.IO.File]::WriteAllText("$PWD\$stage\首次运行说明.txt", $readme, [System.Text.UTF8Encoding]::new($true))
+          [System.IO.File]::WriteAllText("$PWD\$stage\SHA256.txt", "$sha  WannengBox-WatermarkRemover.exe`r`n", [System.Text.UTF8Encoding]::new($false))
+
+          $zipPath = "desktop_tool\dist\WannengBox-WatermarkRemover-Win64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipSha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $zipSize = (Get-Item $zipPath).Length
+          Write-Host "EXE_SHA256=$sha EXE_SIZE=$size"
+          Write-Host "ZIP_SHA256=$zipSha ZIP_SIZE=$zipSize"
+
+      - name: Upload assets to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,11 +128,18 @@ jobs:
           $tag = "${{ inputs.tag }}"
           $rel = gh api "/repos/${{ github.repository }}/releases/tags/$tag" | ConvertFrom-Json
           $assets = gh api "/repos/${{ github.repository }}/releases/$($rel.id)/assets" | ConvertFrom-Json
+          $targets = @("WannengBox-WatermarkRemover-Win64.zip")
+          if ("${{ inputs.reuse_existing_exe }}" -ne "true") {
+            $targets += "WannengBox-WatermarkRemover.exe"
+          }
           foreach ($a in $assets) {
-            if ($a.name -eq "WannengBox-WatermarkRemover.exe") {
-              Write-Host "Removing previous asset id=$($a.id) state=$($a.state)"
+            if ($targets -contains $a.name) {
+              Write-Host "Removing previous asset name=$($a.name) id=$($a.id) state=$($a.state)"
               gh api -X DELETE "/repos/${{ github.repository }}/releases/assets/$($a.id)"
             }
           }
-          gh release upload $tag "desktop_tool\dist\WannengBox-WatermarkRemover.exe" --clobber -R "${{ github.repository }}"
+          gh release upload $tag "desktop_tool\dist\WannengBox-WatermarkRemover-Win64.zip" --clobber -R "${{ github.repository }}"
+          if ("${{ inputs.reuse_existing_exe }}" -ne "true") {
+            gh release upload $tag "desktop_tool\dist\WannengBox-WatermarkRemover.exe" --clobber -R "${{ github.repository }}"
+          }
           gh release view $tag -R "${{ github.repository }}" --json assets
