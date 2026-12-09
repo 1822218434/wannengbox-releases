@@ -87,28 +87,29 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item $exePath "$stage\WannengBox-WatermarkRemover.exe"
 
-          $readme = @"
-万能Box · AI 图片去水印（Windows 64位 离线绿色版）
-================================================
-
-一、快速使用
-1. 将本压缩包解压后，双击运行 WannengBox-WatermarkRemover.exe（免安装，可单独移动至桌面使用）。
-2. 打开图片或按 Ctrl+V 粘贴截图，默认「智能去水印(重复+角标)」模式点击右下角「一键自动去水印」。
-3. 所有识别与图像修复均在本地 CPU 离线完成，图片不会上传至任何服务器。
-
-二、首次运行安全提示说明（重要）
-本工具为免费独立构建的开源/绿色单文件程序，未购买商业付费代码签名证书。
-- 若 Windows 弹出「Windows 已保护你的电脑」（SmartScreen 蓝窗）：
-  请点击「更多信息」-> 点击「仍要运行」即可正常打开。
-- 您可以通过下方 SHA256 哈希值核验程序未被篡改：
-  PowerShell 校验命令：Get-FileHash .\WannengBox-WatermarkRemover.exe -Algorithm SHA256
-
-三、文件校验信息
-文件名：WannengBox-WatermarkRemover.exe
-大小：$size 字节
-SHA256：$sha
-官方发布页：https://github.com/1822218434/wannengbox-releases/releases/tag/${{ inputs.tag }}
-"@
+          $readmeLines = @(
+            "万能Box · AI 图片去水印（Windows 64位 离线绿色版）",
+            "================================================",
+            "",
+            "一、快速使用",
+            "1. 将本压缩包解压后，双击运行 WannengBox-WatermarkRemover.exe（免安装，可单独移动至桌面使用）。",
+            "2. 打开图片或按 Ctrl+V 粘贴截图，默认「智能去水印(重复+角标)」模式点击右下角「一键自动去水印」。",
+            "3. 所有识别与图像修复均在本地 CPU 离线完成，图片不会上传至任何服务器。",
+            "",
+            "二、首次运行安全提示说明（重要）",
+            "本工具为免费独立构建的开源/绿色单文件程序，未购买商业付费代码签名证书。",
+            "- 若 Windows 弹出「Windows 已保护你的电脑」（SmartScreen 蓝窗）：",
+            "  请点击「更多信息」-> 点击「仍要运行」即可正常打开。",
+            "- 您可以通过下方 SHA256 哈希值核验程序未被篡改：",
+            "  PowerShell 校验命令：Get-FileHash .\WannengBox-WatermarkRemover.exe -Algorithm SHA256",
+            "",
+            "三、文件校验信息",
+            "文件名：WannengBox-WatermarkRemover.exe",
+            "大小：$size 字节",
+            "SHA256：$sha",
+            "官方发布页：https://github.com/1822218434/wannengbox-releases/releases/tag/${{ inputs.tag }}"
+          )
+          $readme = $readmeLines -join "`r`n"
           [System.IO.File]::WriteAllText("$PWD\$stage\首次运行说明.txt", $readme, [System.Text.UTF8Encoding]::new($true))
           [System.IO.File]::WriteAllText("$PWD\$stage\SHA256.txt", "$sha  WannengBox-WatermarkRemover.exe`r`n", [System.Text.UTF8Encoding]::new($false))
 
